@@ -2,7 +2,7 @@
 
 # ======================================================================
 # SCRIPT: update-lxc.sh
-# VERSIONE: 2.5.1 (stack critici per ultimi + controllo spazio disco +
+# VERSIONE: 2.5.2 (stack critici per ultimi + controllo spazio disco +
 #                  notifiche HA con server e nome/ID LXC +
 #                  modalità auto: senza snapshot se non supportato +
 #                  notifica push breve + report completo persistente in HA +
@@ -33,7 +33,6 @@ SCAN_ROOTS="/root /opt/stacks"
 DOCKGE_PATHS="/root/dockge_install/dockge /opt/dockge"
 KEEP_LAST_SNAPSHOT=true
 LOG_FILE="/root/script.tmp"
-SCRIPT_FISICO="/tmp/script.sh"
 CRITICAL_STACKS="tailscale termix wireguard nginx proxy npmplus"   # nomi (anche parziali) degli stack da aggiornare per ultimi
 CRITICAL_WAIT_TRIES=9                # tentativi di verifica ripartenza (10s ciascuno)
 BUILD_LOCAL_IMAGES=true              # stack con "build:" -> ricostruiti con --pull (immagine base aggiornata)
@@ -51,15 +50,14 @@ HA_CLICK_URL=""                      # opzionale: pagina HA aperta toccando la n
 # -------------------
 
 # --- CONFIGURAZIONE VARIABILI INTERNE ---
-SCRIPT_VERSION="2.5.1"
+SCRIPT_VERSION="2.5.2"
 SNAP_PREFIX="AUTO_UPDATE_SNAP"
 HOST_IP=$(hostname -I | awk '{print $1}')
 HOST_NAME=$(hostname -s)
 
-# Se SCRIPT_FISICO non esiste, usa il percorso di questo script
-if [ ! -f "$SCRIPT_FISICO" ]; then
-    SCRIPT_FISICO="$(readlink -f "$0")"
-fi
+# Percorso reale di questo script (serve per rilanciarsi dalla GUI e in background).
+# Non usa più /tmp/script.sh: potrebbe contenere lo script scaricato da un altro lanciatore.
+SCRIPT_FISICO="$(readlink -f "$0" 2>/dev/null)"
 
 C_DEFAULT='\033[0m'
 C_RED='\033[0;31m'
@@ -105,6 +103,10 @@ show_help() {
 
 # --- LOGICA INTERATTIVA (Solo se mancano argomenti) ---
 if [ $# -eq 0 ]; then
+    if [ ! -f "$SCRIPT_FISICO" ]; then
+        echo -e "${C_RED}Errore: per il menu interattivo lo script deve essere salvato come file (non lanciato con bash -c).${C_DEFAULT}"
+        exit 1
+    fi
     if ! command -v whiptail &> /dev/null; then
         echo -e "${C_RED}Errore: whiptail non trovato.${C_DEFAULT}"
         exit 1
