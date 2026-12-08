@@ -8,7 +8,7 @@
 
 # 🇮🇹 Proxmox LXC Docker Updater (Italiano)
 
-## 🚀 Proxmox LXC Docker Updater (v2.4.0)
+## 🚀 Proxmox LXC Docker Updater (v2.4.2)
 
 [![Bash Script](https://img.shields.io/badge/language-Bash-4EAA25.svg)](https://www.gnu.org/software/bash/)
 [![Proxmox](https://img.shields.io/badge/Platform-Proxmox-E57020.svg)](https://www.proxmox.com)
@@ -24,6 +24,11 @@ Script avanzato per l'aggiornamento automatizzato di container Docker all'intern
 - **Report completo in HA**: Il report intero viene salvato nelle notifiche persistenti di Home Assistant (campanella nella barra laterale), che non hanno limiti di lunghezza. Ogni server ha la propria notifica, sostituita a ogni esecuzione.
 - **Niente accumulo sul telefono**: Ogni server sostituisce la propria notifica push precedente.
 - **Nuove impostazioni**: `HA_PUSH_MAX`, `HA_PERSISTENT`, `HA_CLICK_URL`.
+
+### Correzioni 2.4.1 / 2.4.2
+
+- **Snapshot**: Una LXC viene considerata "senza supporto snapshot" solo con il messaggio specifico di Proxmox (`snapshot feature is not available`). Se lo snapshot fallisce, il log mostra l'errore reale di Proxmox.
+- **Pull fallito**: Viene saltato solo lo stack interessato, senza rollback né riavvio della LXC, dato che lo stack non è stato modificato. Il motivo dell'errore compare nel log e nella notifica.
 
 ## 🌟 Funzionalità dalla 2.3.0
 
@@ -163,7 +168,7 @@ Le impostazioni si trovano nella sezione `USER CONFIG` in cima allo script:
 ## 📋 Note Tecniche e Sicurezza
 
 * **Protezione VPN/SSH**: L'esecuzione in background disaccoppia il processo (`setsid`), ideale per aggiornare container di networking critici (WireGuard/Tailscale) senza rischiare di interrompere il comando a metà.
-* **Snapshot e Rollback**: Creazione automatica di snapshot `AUTO_UPDATE_SNAP_...` con rollback per gli stack standard. Per gli stack critici lo snapshot viene mantenuto per un eventuale rollback manuale. Con `auto`, le LXC aggiornate senza snapshot non hanno rollback automatico in caso di errore.
+* **Snapshot e Rollback**: Creazione automatica di snapshot `AUTO_UPDATE_SNAP_...` con rollback per gli stack standard quando l'avvio (`docker compose up -d`) fallisce; un pull fallito salta solo lo stack. Per gli stack critici lo snapshot viene mantenuto per un eventuale rollback manuale. Con `auto`, le LXC aggiornate senza snapshot non hanno rollback automatico in caso di errore.
 * **Spazio disco**: Le LXC con spazio critico non vengono aggiornate, perché il pull fallirebbe comunque. Il controllo viene ripetuto dopo l'aggiornamento, quindi la notifica riflette lo stato finale.
 * **Pruning**: Esecuzione automatica di `docker image prune -af` al termine di ogni LXC aggiornato con successo per recuperare spazio disco.
 * **Requisiti**: `bash`, `pct`, `pvesm`, `python3` (presenti di default su Proxmox VE) e `whiptail` per la GUI.
@@ -178,7 +183,7 @@ Sviluppato con il supporto di **Gemini AI**. Licenza MIT.
 
 # 🇬🇧 Proxmox LXC Docker Updater (English)
 
-## 🚀 Proxmox LXC Docker Updater (v2.4.0)
+## 🚀 Proxmox LXC Docker Updater (v2.4.2)
 
 [![Bash Script](https://img.shields.io/badge/language-Bash-4EAA25.svg)](https://www.gnu.org/software/bash/)
 [![Proxmox](https://img.shields.io/badge/Platform-Proxmox-E57020.svg)](https://www.proxmox.com)
@@ -194,6 +199,11 @@ Advanced script for automated Docker container updates inside Proxmox LXCs. It s
 - **Full report in HA**: The whole report is saved in Home Assistant persistent notifications (bell icon in the sidebar), which have no length limit. Each server has its own notification, replaced on every run.
 - **No pile-up on the phone**: Each server replaces its own previous push notification.
 - **New settings**: `HA_PUSH_MAX`, `HA_PERSISTENT`, `HA_CLICK_URL`.
+
+### Fixes 2.4.1 / 2.4.2
+
+- **Snapshots**: An LXC is treated as "no snapshot support" only on Proxmox's specific message (`snapshot feature is not available`). When a snapshot fails, the log shows Proxmox's real error.
+- **Failed pull**: Only the affected stack is skipped, with no rollback or LXC restart, since the stack was not modified. The reason appears in the log and in the notification.
 
 ## 🌟 Features from 2.3.0
 
@@ -335,7 +345,7 @@ Settings live in the `USER CONFIG` section at the top of the script:
 ## 📋 Technical Notes & Safety
 
 * **VPN/SSH Drop Protection**: Background mode detaches the process (`setsid`), making it ideal for updating critical networking containers (WireGuard/Tailscale) without risking termination midway.
-* **Snapshots & Rollbacks**: Automatic `AUTO_UPDATE_SNAP_...` snapshots with rollback for standard stacks. For critical stacks the snapshot is kept for a possible manual rollback. With `auto`, LXCs updated without a snapshot have no automatic rollback on errors.
+* **Snapshots & Rollbacks**: Automatic `AUTO_UPDATE_SNAP_...` snapshots with rollback for standard stacks when startup (`docker compose up -d`) fails; a failed pull only skips the stack. For critical stacks the snapshot is kept for a possible manual rollback. With `auto`, LXCs updated without a snapshot have no automatic rollback on errors.
 * **Disk space**: LXCs with critical disk space are not updated, since the pull would fail anyway. The check runs again after the update, so the notification reflects the final state.
 * **Pruning**: Automatically runs `docker image prune -af` inside successfully updated LXCs to reclaim disk space.
 * **Requirements**: `bash`, `pct`, `pvesm`, `python3` (all included in Proxmox VE) and `whiptail` for the GUI.
