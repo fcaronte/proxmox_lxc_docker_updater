@@ -2,10 +2,11 @@
 
 # ======================================================================
 # SCRIPT: update-lxc.sh
-# VERSIONE: 2.4.2 (stack critici per ultimi + controllo spazio disco +
+# VERSIONE: 2.5.0 (stack critici per ultimi + controllo spazio disco +
 #                  notifiche HA con server e nome/ID LXC +
 #                  modalità auto: senza snapshot se non supportato +
-#                  notifica push breve + report completo persistente in HA)
+#                  notifica push breve + report completo persistente in HA +
+#                  rebuild automatico degli stack con build:)
 # ======================================================================
 
 # Rileva le dimensioni del terminale
@@ -35,6 +36,7 @@ LOG_FILE="/root/script.tmp"
 SCRIPT_FISICO="/tmp/script.sh"
 CRITICAL_STACKS="tailscale termix wireguard nginx proxy npmplus"   # nomi (anche parziali) degli stack da aggiornare per ultimi
 CRITICAL_WAIT_TRIES=9                # tentativi di verifica ripartenza (10s ciascuno)
+BUILD_LOCAL_IMAGES=true              # stack con "build:" -> ricostruiti con --pull (immagine base aggiornata)
 
 # Spazio disco
 DISK_WARN_PCT=85                     # LXC: sopra questa % -> avviso
@@ -49,7 +51,7 @@ HA_CLICK_URL=""                      # opzionale: pagina HA aperta toccando la n
 # -------------------
 
 # --- CONFIGURAZIONE VARIABILI INTERNE ---
-SCRIPT_VERSION="2.4.2"
+SCRIPT_VERSION="2.5.0"
 SNAP_PREFIX="AUTO_UPDATE_SNAP"
 HOST_IP=$(hostname -I | awk '{print $1}')
 HOST_NAME=$(hostname -s)
@@ -399,10 +401,16 @@ aggiorna_stack() {
     # PRE calcolato con lo stesso metodo di POST (immagini configurate nel compose), così il confronto vede solo ciò che cambia con il pull
     local PRE_IDS=$(esegui_remoto "$ID" "cd \"$PATH_STACK\" && docker compose config --images 2>/dev/null | xargs -r docker inspect --format='{{.Id}}' 2>/dev/null | sed 's/sha256://g' | sort -u | xargs")
 
-    # Pull con output catturato, per riconoscere l'errore "disco pieno"
+    # Pull con output catturato, per riconoscere l'errore "disco pieno".
+    # --ignore-buildable: le immagini costruite in locale (build:) non si scaricano, si ricostruiscono sotto
     local PULL_OUT PULL_RC
-    PULL_OUT=$(esegui_remoto "$ID" "cd \"$PATH_STACK\" && docker compose pull -q 2>&1")
+    PULL_OUT=$(esegui_remoto "$ID" "cd \"$PATH_STACK\" && docker compose pull -q --ignore-buildable 2>&1")
     PULL_RC=$?
+    if [ $PULL_RC -ne 0 ] && echo "$PULL_OUT" | grep -qi "unknown flag"; then
+        # Docker Compose vecchio senza --ignore-buildable
+        PULL_OUT=$(esegui_remoto "$ID" "cd \"$PATH_STACK\" && docker compose pull -q 2>&1")
+        PULL_RC=$?
+    fi
     if [ $PULL_RC -ne 0 ]; then
         if echo "$PULL_OUT" | grep -qi "no space left on device"; then
             log_status "${C_RED}      ✖ Pull fallito su $NOME_STACK: spazio disco esaurito${C_DEFAULT}"
@@ -416,6 +424,22 @@ aggiorna_stack() {
         fi
         # Codice 2 = pull fallito: lo stack non è stato modificato, non serve il rollback
         return 2
+    fi
+
+    # Stack con immagini costruite in locale: rebuild con --pull.
+    # Se base e Dockerfile non cambiano, la cache restituisce la stessa immagine e non si riavvia nulla.
+    if [ "$BUILD_LOCAL_IMAGES" = true ] && esegui_remoto "$ID" "cd \"$PATH_STACK\" && docker compose config 2>/dev/null | grep -qE '^[[:space:]]+build:'"; then
+        log_status "      Rebuild immagine locale di $NOME_STACK (--pull)..."
+        local BUILD_OUT BUILD_RC
+        BUILD_OUT=$(esegui_remoto "$ID" "cd \"$PATH_STACK\" && docker compose build --pull -q 2>&1")
+        BUILD_RC=$?
+        if [ $BUILD_RC -ne 0 ]; then
+            local BUILD_ERR
+            BUILD_ERR=$(echo "$BUILD_OUT" | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c1-150)
+            log_status "${C_RED}      ✖ Build fallita su $NOME_STACK: ${BUILD_ERR:-motivo sconosciuto}${C_DEFAULT}"
+            UPDATE_LOGS+=("❌ $LABEL - $NOME_STACK: build fallita, stack saltato (${BUILD_ERR:-motivo sconosciuto})")
+            return 2
+        fi
     fi
 
     local POST_IDS=$(esegui_remoto "$ID" "cd \"$PATH_STACK\" && docker compose config --images 2>/dev/null | xargs -r docker inspect --format='{{.Id}}' 2>/dev/null | sed 's/sha256://g' | sort -u | xargs")
