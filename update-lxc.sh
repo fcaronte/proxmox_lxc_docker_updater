@@ -2,7 +2,7 @@
 
 # ======================================================================
 # SCRIPT: update-lxc.sh
-# VERSIONE: 2.4.0 (stack critici per ultimi + controllo spazio disco +
+# VERSIONE: 2.4.2 (stack critici per ultimi + controllo spazio disco +
 #                  notifiche HA con server e nome/ID LXC +
 #                  modalità auto: senza snapshot se non supportato +
 #                  notifica push breve + report completo persistente in HA)
@@ -49,7 +49,7 @@ HA_CLICK_URL=""                      # opzionale: pagina HA aperta toccando la n
 # -------------------
 
 # --- CONFIGURAZIONE VARIABILI INTERNE ---
-SCRIPT_VERSION="2.4.0"
+SCRIPT_VERSION="2.4.2"
 SNAP_PREFIX="AUTO_UPDATE_SNAP"
 HOST_IP=$(hostname -I | awk '{print $1}')
 HOST_NAME=$(hostname -s)
@@ -368,12 +368,14 @@ crea_snapshot() {
     if [ "$DRY_RUN" = true ]; then echo "$NAME"; return 0; fi
     local OUT
     if OUT=$(pct snapshot $ID "$NAME" 2>&1); then echo "$NAME"; return 0; fi
-    # Storage o mount point che non supportano gli snapshot -> codice 2
-    if echo "$OUT" | grep -qiE "snapshot feature is not available|not supported|not available"; then
+    # Messaggio reale di Proxmox, sempre visibile nel log
+    log_status "${C_YELLOW}      Proxmox: $(echo "$OUT" | grep -v '^[[:space:]]*$' | tail -n 3 | paste -sd ' ' -)${C_DEFAULT}"
+    # Solo il messaggio specifico di Proxmox indica "snapshot non supportato" -> codice 2
+    if echo "$OUT" | grep -qi "snapshot feature is not available"; then
         log_status "${C_YELLOW}Snapshot non supportato su questa LXC.${C_DEFAULT}"
         return 2
     fi
-    log_status "${C_RED}ERRORE snapshot: $(echo "$OUT" | tail -n 1)${C_DEFAULT}"
+    log_status "${C_RED}ERRORE snapshot.${C_DEFAULT}"
     return 1
 }
 
@@ -406,10 +408,14 @@ aggiorna_stack() {
             log_status "${C_RED}      ✖ Pull fallito su $NOME_STACK: spazio disco esaurito${C_DEFAULT}"
             UPDATE_LOGS+=("❌ $LABEL - $NOME_STACK: pull fallito, spazio disco esaurito")
         else
-            log_status "${C_RED}      ✖ Errore Pull su $NOME_STACK${C_DEFAULT}"
-            UPDATE_LOGS+=("❌ $LABEL - $NOME_STACK: errore durante il pull")
+            # Motivo reale del fallimento (ultima riga significativa dell'output)
+            local PULL_ERR
+            PULL_ERR=$(echo "$PULL_OUT" | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c1-150)
+            log_status "${C_RED}      ✖ Errore Pull su $NOME_STACK: ${PULL_ERR:-motivo sconosciuto}${C_DEFAULT}"
+            UPDATE_LOGS+=("❌ $LABEL - $NOME_STACK: pull fallito, stack saltato (${PULL_ERR:-motivo sconosciuto})")
         fi
-        return 1
+        # Codice 2 = pull fallito: lo stack non è stato modificato, non serve il rollback
+        return 2
     fi
 
     local POST_IDS=$(esegui_remoto "$ID" "cd \"$PATH_STACK\" && docker compose config --images 2>/dev/null | xargs -r docker inspect --format='{{.Id}}' 2>/dev/null | sed 's/sha256://g' | sort -u | xargs")
@@ -529,9 +535,13 @@ aggiorna_lxc() {
     local FAILED=false
     local CRIT_FAILED=false
 
+    local PULL_FAILED=false RC
+
     # 1) Dockge (se non è uno stack critico)
     for D_PATH in $DOCKGE_PATHS; do
-        if ! aggiorna_stack "$ID" "$D_PATH" "Dockge"; then FAILED=true; break; fi
+        aggiorna_stack "$ID" "$D_PATH" "Dockge"; RC=$?
+        [ $RC -eq 2 ] && { PULL_FAILED=true; continue; }
+        if [ $RC -ne 0 ]; then FAILED=true; break; fi
     done
 
     # 2) Altri stack: prima i normali, poi i critici per ultimi
@@ -546,15 +556,20 @@ aggiorna_lxc() {
             if is_critical "$(basename "$P")"; then CRIT+="$P "; else NORMAL+="$P "; fi
         done
 
-        # Stack normali: un errore innesca il rollback
+        # Stack normali: un errore in avvio innesca il rollback,
+        # un pull fallito salta solo quello stack (non è stato modificato)
         for P in $NORMAL; do
-            if ! aggiorna_stack "$ID" "$P" "$(basename "$P")"; then FAILED=true; break; fi
+            aggiorna_stack "$ID" "$P" "$(basename "$P")"; RC=$?
+            [ $RC -eq 2 ] && { PULL_FAILED=true; continue; }
+            if [ $RC -ne 0 ]; then FAILED=true; break; fi
         done
 
         # Stack critici: nessun rollback (la connessione può cadere senza che sia un vero errore)
         if [ "$FAILED" = false ]; then
             for P in $CRIT; do
-                if ! aggiorna_stack "$ID" "$P" "$(basename "$P")"; then
+                aggiorna_stack "$ID" "$P" "$(basename "$P")"; RC=$?
+                [ $RC -eq 2 ] && { PULL_FAILED=true; continue; }
+                if [ $RC -ne 0 ]; then
                     CRIT_FAILED=true
                     UPDATE_LOGS+=("⚠️ $LABEL - $(basename "$P"): non ripartito, controlla manualmente")
                 fi
@@ -578,6 +593,8 @@ aggiorna_lxc() {
         log_status "${C_YELLOW}      Snapshot mantenuto per rollback manuale: $SNAP_NAME${C_DEFAULT}"
         return 1
     fi
+
+    [ "$PULL_FAILED" = true ] && log_status "${C_YELLOW}      Alcuni pull sono falliti: quegli stack sono stati saltati.${C_DEFAULT}"
 
     # Pulizia snapshot post-aggiornamento riuscito
     if [ "$DRY_RUN" = false ]; then
