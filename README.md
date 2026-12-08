@@ -8,17 +8,24 @@
 
 # 🇮🇹 Proxmox LXC Docker Updater (Italiano)
 
-## 🚀 Proxmox LXC Docker Updater (v2.3.0)
+## 🚀 Proxmox LXC Docker Updater (v2.4.0)
 
 [![Bash Script](https://img.shields.io/badge/language-Bash-4EAA25.svg)](https://www.gnu.org/software/bash/)
 [![Proxmox](https://img.shields.io/badge/Platform-Proxmox-E57020.svg)](https://www.proxmox.com)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-Script avanzato per l'aggiornamento automatizzato di container Docker all'interno di LXC Proxmox. Gestisce l'esecuzione in **background persistente** (protetta da disconnessioni SSH/Tailscale) e la **prioritizzazione degli stack critici** (es. WireGuard, Tailscale, Termix, Nginx Proxy Manager), aggiornati per ultimi. Include il **controllo dello spazio disco** (LXC e host Proxmox), **notifiche Home Assistant che indicano sempre server e LXC** e, dalla 2.3.0, la **modalità `auto`**, che aggiorna senza snapshot le LXC che non li supportano invece di saltarle.
+Script avanzato per l'aggiornamento automatizzato di container Docker all'interno di LXC Proxmox. Gestisce l'esecuzione in **background persistente** (protetta da disconnessioni SSH/Tailscale) e la **prioritizzazione degli stack critici** (es. WireGuard, Tailscale, Termix, Nginx Proxy Manager), aggiornati per ultimi. Include il **controllo dello spazio disco** (LXC e host Proxmox), **notifiche Home Assistant che indicano sempre server e LXC** la **modalità `auto`**, che aggiorna senza snapshot le LXC che non li supportano invece di saltarle, e dalla 2.4.0 **notifiche push brevi con il report completo nelle notifiche persistenti di HA**, per non perdere righe per i limiti di lunghezza.
 
 ---
 
-## 🌟 Novità Versione 2.3.0
+## 🌟 Novità Versione 2.4.0
+
+- **Notifica push breve**: Sul telefono arriva un riepilogo con i numeri (aggiornati, errori, avvisi spazio), seguito dalle righe più importanti (prima errori e spazio, poi aggiornamenti) finché c'è posto. Se qualche riga non entra, viene indicato quante ne mancano.
+- **Report completo in HA**: Il report intero viene salvato nelle notifiche persistenti di Home Assistant (campanella nella barra laterale), che non hanno limiti di lunghezza. Ogni server ha la propria notifica, sostituita a ogni esecuzione.
+- **Niente accumulo sul telefono**: Ogni server sostituisce la propria notifica push precedente.
+- **Nuove impostazioni**: `HA_PUSH_MAX`, `HA_PERSISTENT`, `HA_CLICK_URL`.
+
+## 🌟 Funzionalità dalla 2.3.0
 
 - **Modalità `auto`**: Snapshot + pulizia (come `clean`). Se lo storage o un mount point della LXC non supporta gli snapshot, la LXC viene aggiornata comunque senza snapshot, invece di essere saltata. In notifica compare `🔵 LXC 105 (nome): snapshot non supportato, aggiornamento eseguito senza snapshot`.
 - **Sicurezza mantenuta**: Se lo snapshot fallisce per un altro motivo (es. storage host pieno), la LXC viene comunque saltata.
@@ -98,6 +105,9 @@ Le impostazioni si trovano nella sezione `USER CONFIG` in cima allo script:
 | `DISK_CRIT_PCT` | `95` | Soglia critica nelle LXC (%): aggiornamento saltato. |
 | `DISK_MIN_FREE_MB` | `1024` | Sotto questi MB liberi la LXC è considerata critica. |
 | `HOST_STORAGE_WARN_PCT` | `85` | Soglia di avviso per storage host e metadata thin pool (%). |
+| `HA_PUSH_MAX` | `350` | Caratteri massimi della notifica push sul telefono. Abbassalo se vedi ancora tagli. |
+| `HA_PERSISTENT` | `true` | Salva il report completo nelle notifiche persistenti di HA. |
+| `HA_CLICK_URL` | *(vuoto)* | Pagina di HA aperta toccando la notifica (es. `/lovelace/0`). |
 
 ---
 
@@ -119,6 +129,20 @@ Le impostazioni si trovano nella sezione `USER CONFIG` in cima allo script:
 
 ### Esempio di notifica
 
+**Sul telefono (push, breve):**
+
+```text
+⚠️ LXC Update - pve2
+
+🖥️ pve2: 1 aggiornati | 1 avvisi spazio
+🟠 Spazio in esaurimento LXC 104 (media): / al 88% (2.3 GB liberi)
+🔴 Storage host 'local-lvm' (lvmthin) al 92% (28.6 GB liberi)
+✅ LXC 104 (media) - immich: immich_server
+... altre 3 righe. Report completo nelle notifiche di HA.
+```
+
+**In Home Assistant (notifica persistente, completa):**
+
 ```text
 ⚠️ LXC Update - pve2
 
@@ -131,6 +155,8 @@ Le impostazioni si trovano nella sezione `USER CONFIG` in cima allo script:
 🟠 Spazio in esaurimento LXC 104 (media): / al 88% (2.3 GB liberi)
 🔴 Storage host 'local-lvm' (lvmthin) al 92% (28.6 GB liberi)
 ```
+
+> Il token in `HA_TOKEN` deve appartenere a un utente amministratore per creare le notifiche persistenti. L'indirizzo di HA viene ricavato da `HA_URL`; se serve, puoi impostarlo a mano con `HA_BASE_URL="https://tuo-ha.duckdns.org"` in `ha_secret.conf`.
 
 ---
 
@@ -152,17 +178,24 @@ Sviluppato con il supporto di **Gemini AI**. Licenza MIT.
 
 # 🇬🇧 Proxmox LXC Docker Updater (English)
 
-## 🚀 Proxmox LXC Docker Updater (v2.3.0)
+## 🚀 Proxmox LXC Docker Updater (v2.4.0)
 
 [![Bash Script](https://img.shields.io/badge/language-Bash-4EAA25.svg)](https://www.gnu.org/software/bash/)
 [![Proxmox](https://img.shields.io/badge/Platform-Proxmox-E57020.svg)](https://www.proxmox.com)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-Advanced script for automated Docker container updates inside Proxmox LXCs. It supports **persistent background execution** (safe against SSH/Tailscale drops) and **critical stack prioritization** (e.g., WireGuard, Tailscale, Termix, Nginx Proxy Manager), which are updated last. It includes **disk space monitoring** (LXCs and Proxmox host), **Home Assistant notifications that always name the server and the LXC** and, since 2.3.0, the **`auto` mode**, which updates LXCs that don't support snapshots without one instead of skipping them.
+Advanced script for automated Docker container updates inside Proxmox LXCs. It supports **persistent background execution** (safe against SSH/Tailscale drops) and **critical stack prioritization** (e.g., WireGuard, Tailscale, Termix, Nginx Proxy Manager), which are updated last. It includes **disk space monitoring** (LXCs and Proxmox host), **Home Assistant notifications that always name the server and the LXC** the **`auto` mode**, which updates LXCs that don't support snapshots without one instead of skipping them, and since 2.4.0 **short push notifications with the full report in HA persistent notifications**, so no lines are lost to length limits.
 
 ---
 
-## 🌟 Version 2.3.0 Highlights
+## 🌟 Version 2.4.0 Highlights
+
+- **Short push notification**: Your phone gets a summary with the counts (updated, errors, disk warnings), followed by the most important lines (errors and disk first, then updates) as long as they fit. If some lines don't fit, the notification says how many are missing.
+- **Full report in HA**: The whole report is saved in Home Assistant persistent notifications (bell icon in the sidebar), which have no length limit. Each server has its own notification, replaced on every run.
+- **No pile-up on the phone**: Each server replaces its own previous push notification.
+- **New settings**: `HA_PUSH_MAX`, `HA_PERSISTENT`, `HA_CLICK_URL`.
+
+## 🌟 Features from 2.3.0
 
 - **`auto` mode**: Snapshot + cleanup (like `clean`). If the LXC's storage or a mount point doesn't support snapshots, the LXC is still updated without a snapshot instead of being skipped. The notification shows `🔵 LXC 105 (name): snapshot non supportato, aggiornamento eseguito senza snapshot`.
 - **Safety kept**: If the snapshot fails for any other reason (e.g., full host storage), the LXC is still skipped.
@@ -242,6 +275,9 @@ Settings live in the `USER CONFIG` section at the top of the script:
 | `DISK_CRIT_PCT` | `95` | LXC critical threshold (%): update skipped. |
 | `DISK_MIN_FREE_MB` | `1024` | Below this many free MB the LXC is considered critical. |
 | `HOST_STORAGE_WARN_PCT` | `85` | Warning threshold for host storages and thin pool metadata (%). |
+| `HA_PUSH_MAX` | `350` | Maximum length of the phone push notification. Lower it if you still see truncation. |
+| `HA_PERSISTENT` | `true` | Saves the full report in HA persistent notifications. |
+| `HA_CLICK_URL` | *(empty)* | HA page opened when tapping the notification (e.g., `/lovelace/0`). |
 
 ---
 
@@ -263,6 +299,20 @@ Settings live in the `USER CONFIG` section at the top of the script:
 
 ### Notification example
 
+**On the phone (push, short):**
+
+```text
+⚠️ LXC Update - pve2
+
+🖥️ pve2: 1 aggiornati | 1 avvisi spazio
+🟠 Spazio in esaurimento LXC 104 (media): / al 88% (2.3 GB liberi)
+🔴 Storage host 'local-lvm' (lvmthin) al 92% (28.6 GB liberi)
+✅ LXC 104 (media) - immich: immich_server
+... altre 3 righe. Report completo nelle notifiche di HA.
+```
+
+**In Home Assistant (persistent notification, full):**
+
 ```text
 ⚠️ LXC Update - pve2
 
@@ -277,6 +327,8 @@ Settings live in the `USER CONFIG` section at the top of the script:
 ```
 
 *(Notification texts are in Italian.)*
+
+> The token in `HA_TOKEN` must belong to an administrator user to create persistent notifications. The HA address is derived from `HA_URL`; if needed, set it manually with `HA_BASE_URL="https://your-ha.duckdns.org"` in `ha_secret.conf`.
 
 ---
 
