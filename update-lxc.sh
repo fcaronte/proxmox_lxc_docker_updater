@@ -2,9 +2,10 @@
 
 # ======================================================================
 # SCRIPT: update-lxc.sh
-# VERSIONE: 2.3.0 (stack critici per ultimi + controllo spazio disco +
+# VERSIONE: 2.4.0 (stack critici per ultimi + controllo spazio disco +
 #                  notifiche HA con server e nome/ID LXC +
-#                  modalità auto: senza snapshot se non supportato)
+#                  modalità auto: senza snapshot se non supportato +
+#                  notifica push breve + report completo persistente in HA)
 # ======================================================================
 
 # Rileva le dimensioni del terminale
@@ -40,10 +41,15 @@ DISK_WARN_PCT=85                     # LXC: sopra questa % -> avviso
 DISK_CRIT_PCT=95                     # LXC: sopra questa % -> critico, aggiornamento saltato
 DISK_MIN_FREE_MB=1024                # LXC: sotto questi MB liberi -> critico (serve spazio per i pull)
 HOST_STORAGE_WARN_PCT=85             # Host: storage Proxmox (pvesm) e metadata thin pool sopra questa % -> avviso
+
+# Notifiche Home Assistant
+HA_PUSH_MAX=350                      # caratteri massimi della notifica push sul telefono (riepilogo)
+HA_PERSISTENT=true                   # report completo anche nelle notifiche persistenti di HA (senza limiti)
+HA_CLICK_URL=""                      # opzionale: pagina HA aperta toccando la notifica (es. "/lovelace/0")
 # -------------------
 
 # --- CONFIGURAZIONE VARIABILI INTERNE ---
-SCRIPT_VERSION="2.3.0"
+SCRIPT_VERSION="2.4.0"
 SNAP_PREFIX="AUTO_UPDATE_SNAP"
 HOST_IP=$(hostname -I | awk '{print $1}')
 HOST_NAME=$(hostname -s)
@@ -207,6 +213,8 @@ done
 # Setup Home Assistant
 if [ "$HA_MODE" = true ]; then
     [ -f "/root/ha_secret.conf" ] && source /root/ha_secret.conf
+    # Indirizzo base di HA ricavato da HA_URL (sovrascrivibile in ha_secret.conf)
+    HA_BASE_URL="${HA_BASE_URL:-${HA_URL%%/api/*}}"
     C_RED="" ; C_GREEN="" ; C_YELLOW="" ; C_CYAN="" ; C_DEFAULT=""
 fi
 
@@ -631,12 +639,63 @@ ha_voce() {
     return 1
 }
 
-# Invia la notifica a Home Assistant
-invia_ha() {
-    local TITLE="$1" BODY="$2" PAYLOAD
-    PAYLOAD=$(python3 -c 'import json,sys; print(json.dumps({"title": sys.argv[1], "message": sys.argv[2]}))' "$TITLE" "$BODY")
+# POST JSON verso Home Assistant
+ha_post() {
+    local URL="$1" PAYLOAD="$2"
     curl -k -s -X POST -H "Authorization: $HA_TOKEN" -H "Content-Type: application/json" \
-         -d "$PAYLOAD" "$HA_URL" > /dev/null
+         -d "$PAYLOAD" "$URL" > /dev/null
+}
+
+# Notifica push sul telefono (breve). Il tag fa sostituire la notifica precedente dello stesso server.
+invia_ha() {
+    local TITLE="$1" BODY="$2" TAG="$3" PAYLOAD
+    PAYLOAD=$(python3 -c '
+import json, sys
+title, msg, tag, url = sys.argv[1:5]
+data = {"tag": tag}
+if url:
+    data["url"] = url           # iOS
+    data["clickAction"] = url   # Android
+print(json.dumps({"title": title, "message": msg, "data": data}))
+' "$TITLE" "$BODY" "$TAG" "$HA_CLICK_URL")
+    ha_post "$HA_URL" "$PAYLOAD"
+}
+
+# Report completo nelle notifiche persistenti di HA (campanella). Stesso ID = sostituisce la precedente.
+invia_ha_persistente() {
+    local TITLE="$1" BODY="$2" NID="$3" PAYLOAD
+    [ "$HA_PERSISTENT" = true ] || return 0
+    [ -z "$HA_BASE_URL" ] && return 0
+    PAYLOAD=$(python3 -c '
+import json, sys
+title, msg, nid = sys.argv[1:4]
+# "a capo" markdown: due spazi prima del newline
+print(json.dumps({"title": title, "message": msg.replace("\n", "  \n"), "notification_id": nid}))
+' "$TITLE" "$BODY" "$NID")
+    ha_post "$HA_BASE_URL/api/services/persistent_notification/create" "$PAYLOAD"
+}
+
+# Compone il testo push: riepilogo + righe (già in ordine di priorità) finché stanno in HA_PUSH_MAX.
+# Le righe escluse vengono contate e segnalate.
+componi_push() {
+    local SUMMARY="$1" FOOTER=""
+    [ "$HA_PERSISTENT" = true ] && FOOTER="Report completo nelle notifiche di HA."
+    python3 -c '
+import sys
+summary, maxlen, footer = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+lines = [l for l in sys.stdin.read().splitlines() if l.strip()]
+budget = maxlen - len(footer) - 30   # spazio per la riga finale
+out, used = [summary], len(summary)
+shown = 0
+for l in lines:
+    if used + 1 + len(l) > budget:
+        break
+    out.append(l); used += 1 + len(l); shown += 1
+omitted = len(lines) - shown
+if omitted:
+    out.append(("... altre %d righe. %s" % (omitted, footer)).strip())
+print("\n".join(out))
+' "$SUMMARY" "$HA_PUSH_MAX" "$FOOTER"
 }
 
 # Elenco avvisi spazio (LXC + host), una riga per avviso
@@ -673,7 +732,10 @@ if [ "$DISK_ONLY" = true ]; then
     fi
 
     if [ "$HA_MODE" = true ]; then
-        invia_ha "💾 Spazio disco - $HOST_NAME" "🖥️ Server: $HOST_NAME ($HOST_IP)"$'\n'"$AVVISI"
+        N_AVVISI=$(echo "$AVVISI" | grep -c .)
+        PUSH=$(echo "$AVVISI" | componi_push "🖥️ $HOST_NAME: $N_AVVISI avvisi spazio")
+        invia_ha "💾 Spazio disco - $HOST_NAME" "$PUSH" "lxc_disk_${HOST_NAME}"
+        invia_ha_persistente "💾 Spazio disco - $HOST_NAME" "🖥️ Server: $HOST_NAME ($HOST_IP)"$'\n'"$AVVISI" "lxc_disk_${HOST_NAME}"
         echo "DONE: avvisi spazio inviati per $HOST_NAME."
     else
         echo -e "\n--- AVVISI SPAZIO DISCO ($HOST_NAME) ---"
@@ -736,7 +798,24 @@ if [ "$HA_MODE" = true ]; then
         TITLE="⚠️ $TITLE"
     fi
     BODY="🖥️ Server: $HOST_NAME ($HOST_IP)"$'\n'"${REPORT_TEXT:-Nessun LXC controllato.}"
-    invia_ha "$TITLE" "$BODY"
+
+    # Riepilogo con i numeri
+    SUMMARY="🖥️ $HOST_NAME: $UPDATED_COUNT aggiornati"
+    [ "$ERROR_COUNT" -gt 0 ] && SUMMARY+=" | $ERROR_COUNT errori"
+    [ -n "$AVVISI" ] && SUMMARY+=" | $(echo "$AVVISI" | grep -c .) avvisi spazio"
+
+    # Righe in ordine di importanza: errori, spazio, aggiornati, senza snapshot, nessun aggiornamento, spente
+    PUSH=$( {
+        for E in "${UPDATE_LOGS[@]}"; do [[ "$E" == "❌"* || "$E" == "⚠️"* ]] && echo "$E"; done
+        [ -n "$AVVISI" ] && echo "$AVVISI"
+        for E in "${UPDATE_LOGS[@]}"; do [[ "$E" == "✅"* ]] && echo "$E"; done
+        for E in "${UPDATE_LOGS[@]}"; do [[ "$E" == "🔵"* ]] && echo "$E"; done
+        [ -n "$NO_UPDATE_LIST" ] && echo "🟡 Nessun aggiornamento: $NO_UPDATE_LIST"
+        [ ${#LXC_SKIPPED[@]} -gt 0 ] && echo "⏸️ Spente: $SKIPPED_TXT"
+    } | componi_push "$SUMMARY" )
+
+    invia_ha "$TITLE" "$PUSH" "lxc_update_${HOST_NAME}"
+    invia_ha_persistente "$TITLE" "$BODY" "lxc_update_${HOST_NAME}"
     echo "DONE: Processo completato su $HOST_NAME. $UPDATED_COUNT stack aggiornati."
 else
     echo -e "\n--- REPORT FINALE ($HOST_NAME - $HOST_IP) ---"
