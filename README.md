@@ -8,7 +8,7 @@
 
 # 🇮🇹 Proxmox LXC Docker Updater (Italiano)
 
-## 🚀 Proxmox LXC Docker Updater (v2.5.1)
+## 🚀 Proxmox LXC Docker Updater (v2.5.2)
 
 [![Bash Script](https://img.shields.io/badge/language-Bash-4EAA25.svg)](https://www.gnu.org/software/bash/)
 [![Proxmox](https://img.shields.io/badge/Platform-Proxmox-E57020.svg)](https://www.proxmox.com)
@@ -17,6 +17,10 @@
 Script avanzato per l'aggiornamento automatizzato di container Docker all'interno di LXC Proxmox. Gestisce l'esecuzione in **background persistente** (protetta da disconnessioni SSH/Tailscale) e la **prioritizzazione degli stack critici** (es. WireGuard, Tailscale, Termix, Nginx Proxy Manager), aggiornati per ultimi. Include il **controllo dello spazio disco** (LXC e host Proxmox), **notifiche Home Assistant che indicano sempre server e LXC** la **modalità `auto`**, che aggiorna senza snapshot le LXC che non li supportano invece di saltarle, e dalla 2.4.0 **notifiche push brevi con il report completo nelle notifiche persistenti di HA**, per non perdere righe per i limiti di lunghezza.
 
 ---
+
+## 🌟 Novità Versione 2.5.2
+
+- **Correzione lanciatori**: lo script non usa più `/tmp/script.sh` per rilanciarsi (menu e `BACKGROUND`), così non può eseguire per errore lo script scaricato da un altro lanciatore. Per il menu interattivo lo script deve essere salvato come file.
 
 ## 🌟 Novità Versione 2.5.1
 
@@ -195,7 +199,7 @@ Sviluppato con il supporto di **Gemini AI**. Licenza MIT.
 
 # 🇬🇧 Proxmox LXC Docker Updater (English)
 
-## 🚀 Proxmox LXC Docker Updater (v2.5.1)
+## 🚀 Proxmox LXC Docker Updater (v2.5.2)
 
 [![Bash Script](https://img.shields.io/badge/language-Bash-4EAA25.svg)](https://www.gnu.org/software/bash/)
 [![Proxmox](https://img.shields.io/badge/Platform-Proxmox-E57020.svg)](https://www.proxmox.com)
@@ -204,6 +208,10 @@ Sviluppato con il supporto di **Gemini AI**. Licenza MIT.
 Advanced script for automated Docker container updates inside Proxmox LXCs. It supports **persistent background execution** (safe against SSH/Tailscale drops) and **critical stack prioritization** (e.g., WireGuard, Tailscale, Termix, Nginx Proxy Manager), which are updated last. It includes **disk space monitoring** (LXCs and Proxmox host), **Home Assistant notifications that always name the server and the LXC** the **`auto` mode**, which updates LXCs that don't support snapshots without one instead of skipping them, and since 2.4.0 **short push notifications with the full report in HA persistent notifications**, so no lines are lost to length limits.
 
 ---
+
+## 🌟 Version 2.5.2 Highlights
+
+- **Launcher fix**: the script no longer uses `/tmp/script.sh` to relaunch itself (menu and `BACKGROUND`), so it can't accidentally run a script downloaded by another launcher. The interactive menu requires the script to be saved as a file.
 
 ## 🌟 Version 2.5.1 Highlights
 
