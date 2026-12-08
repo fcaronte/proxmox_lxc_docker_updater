@@ -2,8 +2,9 @@
 
 # ======================================================================
 # SCRIPT: update-lxc.sh
-# VERSIONE: 2.2.0 (stack critici per ultimi + controllo spazio disco +
-#                  notifiche HA con server e nome/ID LXC)
+# VERSIONE: 2.3.0 (stack critici per ultimi + controllo spazio disco +
+#                  notifiche HA con server e nome/ID LXC +
+#                  modalità auto: senza snapshot se non supportato)
 # ======================================================================
 
 # Rileva le dimensioni del terminale
@@ -42,7 +43,7 @@ HOST_STORAGE_WARN_PCT=85             # Host: storage Proxmox (pvesm) e metadata 
 # -------------------
 
 # --- CONFIGURAZIONE VARIABILI INTERNE ---
-SCRIPT_VERSION="2.2.0"
+SCRIPT_VERSION="2.3.0"
 SNAP_PREFIX="AUTO_UPDATE_SNAP"
 HOST_IP=$(hostname -I | awk '{print $1}')
 HOST_NAME=$(hostname -s)
@@ -69,6 +70,7 @@ CLEAN_MODE=false
 SKIP_SNAPSHOT=false
 HA_MODE=false
 DISK_ONLY=false
+SNAP_FALLBACK=false             # true = se lo snapshot non è supportato aggiorna senza
 ARGS=()
 
 # --- FUNZIONE HELP ---
@@ -81,9 +83,12 @@ show_help() {
     echo "  --no-snap      Salta la creazione degli snapshot"
     echo "  clean          Esegui pulizia snapshot"
     echo "  ha             Notifiche Home Assistant"
+    echo "  auto           Snapshot + pulizia (come clean); se lo snapshot non è"
+    echo "                 supportato dalla LXC, la aggiorna comunque senza snapshot"
     echo "  disk           Solo controllo spazio disco (nessun aggiornamento)."
     echo "                 Con 'ha' notifica solo se ci sono problemi: adatto a cron."
     echo ""
+    echo "Esempio aggiornamento completo: $0 all auto ha"
     echo "Esempio cron (ogni 6 ore): 0 */6 * * * $0 all disk ha"
     echo ""
     echo "Info: Avvia senza argomenti per l'interfaccia grafica."
@@ -127,7 +132,8 @@ if [ $# -eq 0 ]; then
 
     OPTIONS=$(whiptail --title "Opzioni di Aggiornamento" \
         --checklist "Seleziona le flag desiderate:" \
-        $IFACE_HEIGHT $IFACE_WIDTH 6 \
+        $IFACE_HEIGHT $IFACE_WIDTH 7 \
+        "auto" "Snap + pulizia, senza snap se non supportato" OFF \
         "clean" "Esegui pulizia snapshot [-c]" OFF \
         "nosnap" "Salta snapshot [-s]" OFF \
         "dryrun" "Simulazione (Dry Run) [-n]" OFF \
@@ -140,6 +146,7 @@ if [ $# -eq 0 ]; then
     fi
 
     FINAL_OPTS=""
+    [[ "$OPTIONS" == *"auto"* ]] && FINAL_OPTS="$FINAL_OPTS auto"
     [[ "$OPTIONS" == *"clean"* ]] && FINAL_OPTS="$FINAL_OPTS clean"
     [[ "$OPTIONS" == *"nosnap"* ]] && FINAL_OPTS="$FINAL_OPTS --no-snap"
     [[ "$OPTIONS" == *"dryrun"* ]] && FINAL_OPTS="$FINAL_OPTS --dry-run"
@@ -191,6 +198,7 @@ while [[ $# -gt 0 ]]; do
         clean|--clean)      CLEAN_MODE=true; shift ;;
         ha|--ha)            HA_MODE=true; shift ;;
         disk|--disk)        DISK_ONLY=true; shift ;;
+        auto|--auto)        CLEAN_MODE=true; SNAP_FALLBACK=true; shift ;;
         -h|--help)          show_help ;;
         *)                  ARGS+=("$1"); shift ;;
     esac
@@ -211,6 +219,7 @@ if [ ${#ARGS[@]} -eq 0 ]; then show_help; fi
 log_msg "${C_CYAN}Aggiornamento LXC Docker (v$SCRIPT_VERSION) - Host: $HOST_NAME ($HOST_IP)${C_DEFAULT}"
 [ "$DRY_RUN" = true ] && log_msg "${C_YELLOW}*** MODALITÀ DRY-RUN ATTIVA ***${C_DEFAULT}"
 [ "$SKIP_SNAPSHOT" = true ] && log_msg "${C_YELLOW}*** SNAPSHOT DISABILITATI ***${C_DEFAULT}"
+[ "$SNAP_FALLBACK" = true ] && [ "$SKIP_SNAPSHOT" = false ] && log_msg "${C_YELLOW}*** MODALITÀ AUTO: senza snapshot dove non supportato ***${C_DEFAULT}"
 [ "$DISK_ONLY" = true ] && log_msg "${C_YELLOW}*** SOLO CONTROLLO SPAZIO DISCO ***${C_DEFAULT}"
 
 # ======================================================================
@@ -349,8 +358,15 @@ crea_snapshot() {
     local NAME="${SNAP_PREFIX}_$(date +%Y%m%d%H%M%S)_${ID}"
     log_status "${C_CYAN}Creazione snapshot $NAME...${C_DEFAULT}"
     if [ "$DRY_RUN" = true ]; then echo "$NAME"; return 0; fi
-    if pct snapshot $ID "$NAME" &>/dev/null; then echo "$NAME"; return 0;
-    else log_status "${C_RED}ERRORE snapshot.${C_DEFAULT}"; return 1; fi
+    local OUT
+    if OUT=$(pct snapshot $ID "$NAME" 2>&1); then echo "$NAME"; return 0; fi
+    # Storage o mount point che non supportano gli snapshot -> codice 2
+    if echo "$OUT" | grep -qiE "snapshot feature is not available|not supported|not available"; then
+        log_status "${C_YELLOW}Snapshot non supportato su questa LXC.${C_DEFAULT}"
+        return 2
+    fi
+    log_status "${C_RED}ERRORE snapshot: $(echo "$OUT" | tail -n 1)${C_DEFAULT}"
+    return 1
 }
 
 esegui_rollback() {
@@ -487,7 +503,16 @@ aggiorna_lxc() {
     local SNAP_NAME=""
     if [ "$SKIP_SNAPSHOT" = false ]; then
         SNAP_NAME=$(crea_snapshot $ID)
-        if [ $? -ne 0 ]; then
+        local SNAP_RC=$?
+        if [ $SNAP_RC -eq 2 ] && [ "$SNAP_FALLBACK" = true ]; then
+            log_status "${C_YELLOW}      Proseguo senza snapshot (modalità auto).${C_DEFAULT}"
+            UPDATE_LOGS+=("🔵 $LABEL: snapshot non supportato, aggiornamento eseguito senza snapshot")
+            SNAP_NAME=""
+        elif [ $SNAP_RC -eq 2 ]; then
+            UPDATE_LOGS+=("❌ $LABEL: snapshot non supportato, aggiornamento saltato (usa 'auto' o '--no-snap')")
+            return 1
+        elif [ $SNAP_RC -ne 0 ]; then
+            # Errore diverso (es. storage pieno): non rischio l'aggiornamento senza rete di sicurezza
             UPDATE_LOGS+=("❌ $LABEL: creazione snapshot fallita (storage host pieno?), aggiornamento saltato")
             return 1
         fi
@@ -680,6 +705,8 @@ for ENTRY in "${UPDATE_LOGS[@]}"; do
     elif [[ "$ENTRY" == "⚠️"* || "$ENTRY" == "❌"* ]]; then
         REPORT_TEXT+="${ENTRY}"$'\n'
         ((ERROR_COUNT++))
+    elif [[ "$ENTRY" == "🔵"* ]]; then
+        REPORT_TEXT+="${ENTRY}"$'\n'
     fi
 done
 
@@ -716,6 +743,7 @@ else
     for E in "${UPDATE_LOGS[@]}"; do
         if [[ "$E" == "✅"* ]]; then echo -e "${C_GREEN}$E${C_DEFAULT}"
         elif [[ "$E" == "🟡"* ]]; then echo -e "${C_YELLOW}$E${C_DEFAULT}"
+        elif [[ "$E" == "🔵"* ]]; then echo -e "${C_CYAN}$E${C_DEFAULT}"
         else echo -e "${C_RED}$E${C_DEFAULT}"; fi
     done
     [ -n "$NO_UPDATE_LIST" ] && echo -e "${C_YELLOW}🟡 Nessun aggiornamento: $NO_UPDATE_LIST${C_DEFAULT}"
