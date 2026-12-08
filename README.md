@@ -8,7 +8,7 @@
 
 # 🇮🇹 Proxmox LXC Docker Updater (Italiano)
 
-## 🚀 Proxmox LXC Docker Updater (v2.5.0)
+## 🚀 Proxmox LXC Docker Updater (v2.5.1)
 
 [![Bash Script](https://img.shields.io/badge/language-Bash-4EAA25.svg)](https://www.gnu.org/software/bash/)
 [![Proxmox](https://img.shields.io/badge/Platform-Proxmox-E57020.svg)](https://www.proxmox.com)
@@ -17,6 +17,10 @@
 Script avanzato per l'aggiornamento automatizzato di container Docker all'interno di LXC Proxmox. Gestisce l'esecuzione in **background persistente** (protetta da disconnessioni SSH/Tailscale) e la **prioritizzazione degli stack critici** (es. WireGuard, Tailscale, Termix, Nginx Proxy Manager), aggiornati per ultimi. Include il **controllo dello spazio disco** (LXC e host Proxmox), **notifiche Home Assistant che indicano sempre server e LXC** la **modalità `auto`**, che aggiorna senza snapshot le LXC che non li supportano invece di saltarle, e dalla 2.4.0 **notifiche push brevi con il report completo nelle notifiche persistenti di HA**, per non perdere righe per i limiti di lunghezza.
 
 ---
+
+## 🌟 Novità Versione 2.5.1
+
+- **Pulizia Docker più completa**: dopo ogni LXC aggiornata con successo, oltre alle immagini non usate vengono rimosse anche le reti non usate e la cache di build orfana. Il log indica lo spazio liberato. Volumi e container fermi non vengono mai toccati, perché possono contenere dati. Sostituisce lo script separato `clean-docker-lxc.sh`.
 
 ## 🌟 Novità Versione 2.5.0
 
@@ -178,7 +182,7 @@ Le impostazioni si trovano nella sezione `USER CONFIG` in cima allo script:
 * **Protezione VPN/SSH**: L'esecuzione in background disaccoppia il processo (`setsid`), ideale per aggiornare container di networking critici (WireGuard/Tailscale) senza rischiare di interrompere il comando a metà.
 * **Snapshot e Rollback**: Creazione automatica di snapshot `AUTO_UPDATE_SNAP_...` con rollback per gli stack standard quando l'avvio (`docker compose up -d`) fallisce; un pull o una build fallita saltano solo lo stack. Per gli stack critici lo snapshot viene mantenuto per un eventuale rollback manuale. Con `auto`, le LXC aggiornate senza snapshot non hanno rollback automatico in caso di errore.
 * **Spazio disco**: Le LXC con spazio critico non vengono aggiornate, perché il pull fallirebbe comunque. Il controllo viene ripetuto dopo l'aggiornamento, quindi la notifica riflette lo stato finale.
-* **Pruning**: Esecuzione automatica di `docker image prune -af` al termine di ogni LXC aggiornato con successo per recuperare spazio disco.
+* **Pruning**: Al termine di ogni LXC aggiornato con successo vengono eseguiti `docker image prune -af`, `docker network prune -f` e `docker builder prune -f` (la cache ancora in uso per i rebuild resta). Volumi e container fermi non vengono toccati.
 * **Requisiti**: `bash`, `pct`, `pvesm`, `python3` (presenti di default su Proxmox VE) e `whiptail` per la GUI.
 
 ---
@@ -191,7 +195,7 @@ Sviluppato con il supporto di **Gemini AI**. Licenza MIT.
 
 # 🇬🇧 Proxmox LXC Docker Updater (English)
 
-## 🚀 Proxmox LXC Docker Updater (v2.5.0)
+## 🚀 Proxmox LXC Docker Updater (v2.5.1)
 
 [![Bash Script](https://img.shields.io/badge/language-Bash-4EAA25.svg)](https://www.gnu.org/software/bash/)
 [![Proxmox](https://img.shields.io/badge/Platform-Proxmox-E57020.svg)](https://www.proxmox.com)
@@ -200,6 +204,10 @@ Sviluppato con il supporto di **Gemini AI**. Licenza MIT.
 Advanced script for automated Docker container updates inside Proxmox LXCs. It supports **persistent background execution** (safe against SSH/Tailscale drops) and **critical stack prioritization** (e.g., WireGuard, Tailscale, Termix, Nginx Proxy Manager), which are updated last. It includes **disk space monitoring** (LXCs and Proxmox host), **Home Assistant notifications that always name the server and the LXC** the **`auto` mode**, which updates LXCs that don't support snapshots without one instead of skipping them, and since 2.4.0 **short push notifications with the full report in HA persistent notifications**, so no lines are lost to length limits.
 
 ---
+
+## 🌟 Version 2.5.1 Highlights
+
+- **More complete Docker cleanup**: after each successfully updated LXC, unused networks and dangling build cache are removed in addition to unused images. The log shows the space freed. Volumes and stopped containers are never touched, since they may hold data. Replaces the separate `clean-docker-lxc.sh` script.
 
 ## 🌟 Version 2.5.0 Highlights
 
@@ -363,7 +371,7 @@ Settings live in the `USER CONFIG` section at the top of the script:
 * **VPN/SSH Drop Protection**: Background mode detaches the process (`setsid`), making it ideal for updating critical networking containers (WireGuard/Tailscale) without risking termination midway.
 * **Snapshots & Rollbacks**: Automatic `AUTO_UPDATE_SNAP_...` snapshots with rollback for standard stacks when startup (`docker compose up -d`) fails; a failed pull or build only skips the stack. For critical stacks the snapshot is kept for a possible manual rollback. With `auto`, LXCs updated without a snapshot have no automatic rollback on errors.
 * **Disk space**: LXCs with critical disk space are not updated, since the pull would fail anyway. The check runs again after the update, so the notification reflects the final state.
-* **Pruning**: Automatically runs `docker image prune -af` inside successfully updated LXCs to reclaim disk space.
+* **Pruning**: After each successfully updated LXC, `docker image prune -af`, `docker network prune -f` and `docker builder prune -f` are run (cache still used for rebuilds is kept). Volumes and stopped containers are not touched.
 * **Requirements**: `bash`, `pct`, `pvesm`, `python3` (all included in Proxmox VE) and `whiptail` for the GUI.
 
 ---
