@@ -8,7 +8,7 @@
 
 # 🇮🇹 Proxmox LXC Docker Updater (Italiano)
 
-## 🚀 Proxmox LXC Docker Updater (v2.4.2)
+## 🚀 Proxmox LXC Docker Updater (v2.5.0)
 
 [![Bash Script](https://img.shields.io/badge/language-Bash-4EAA25.svg)](https://www.gnu.org/software/bash/)
 [![Proxmox](https://img.shields.io/badge/Platform-Proxmox-E57020.svg)](https://www.proxmox.com)
@@ -17,6 +17,13 @@
 Script avanzato per l'aggiornamento automatizzato di container Docker all'interno di LXC Proxmox. Gestisce l'esecuzione in **background persistente** (protetta da disconnessioni SSH/Tailscale) e la **prioritizzazione degli stack critici** (es. WireGuard, Tailscale, Termix, Nginx Proxy Manager), aggiornati per ultimi. Include il **controllo dello spazio disco** (LXC e host Proxmox), **notifiche Home Assistant che indicano sempre server e LXC** la **modalità `auto`**, che aggiorna senza snapshot le LXC che non li supportano invece di saltarle, e dalla 2.4.0 **notifiche push brevi con il report completo nelle notifiche persistenti di HA**, per non perdere righe per i limiti di lunghezza.
 
 ---
+
+## 🌟 Novità Versione 2.5.0
+
+- **Stack con immagini costruite in locale (`build:`)**: Il pull usa `--ignore-buildable`, quindi non prova più a scaricare immagini che esistono solo in locale (niente più errori `pull access denied`). Questi stack vengono ricostruiti con `docker compose build --pull`, che scarica l'immagine di base aggiornata del `FROM`. Il container viene ricreato solo se l'immagine è davvero cambiata.
+- **Build fallita**: Viene saltato solo lo stack interessato, senza rollback; il motivo compare nel log e nella notifica.
+- **Compatibilità**: Con versioni di Docker Compose che non supportano `--ignore-buildable`, il pull viene ripetuto automaticamente senza l'opzione.
+- **Nuova impostazione**: `BUILD_LOCAL_IMAGES` (default `true`) per attivare o disattivare la ricostruzione.
 
 ## 🌟 Novità Versione 2.4.0
 
@@ -105,6 +112,7 @@ Le impostazioni si trovano nella sezione `USER CONFIG` in cima allo script:
 | `SCAN_ROOTS` | `/root /opt/stacks` | Cartelle in cui cercare gli stack compose. |
 | `DOCKGE_PATHS` | `/root/dockge_install/dockge /opt/dockge` | Percorsi di Dockge, aggiornato per primo. |
 | `CRITICAL_STACKS` | `tailscale termix wireguard nginx proxy npmplus` | Nomi (anche parziali) degli stack da aggiornare per ultimi. |
+| `BUILD_LOCAL_IMAGES` | `true` | Ricostruisce con `--pull` gli stack con `build:`. |
 | `KEEP_LAST_SNAPSHOT` | `true` | Mantiene l'ultimo snapshot automatico. |
 | `DISK_WARN_PCT` | `85` | Soglia di avviso spazio nelle LXC (%). |
 | `DISK_CRIT_PCT` | `95` | Soglia critica nelle LXC (%): aggiornamento saltato. |
@@ -168,7 +176,7 @@ Le impostazioni si trovano nella sezione `USER CONFIG` in cima allo script:
 ## 📋 Note Tecniche e Sicurezza
 
 * **Protezione VPN/SSH**: L'esecuzione in background disaccoppia il processo (`setsid`), ideale per aggiornare container di networking critici (WireGuard/Tailscale) senza rischiare di interrompere il comando a metà.
-* **Snapshot e Rollback**: Creazione automatica di snapshot `AUTO_UPDATE_SNAP_...` con rollback per gli stack standard quando l'avvio (`docker compose up -d`) fallisce; un pull fallito salta solo lo stack. Per gli stack critici lo snapshot viene mantenuto per un eventuale rollback manuale. Con `auto`, le LXC aggiornate senza snapshot non hanno rollback automatico in caso di errore.
+* **Snapshot e Rollback**: Creazione automatica di snapshot `AUTO_UPDATE_SNAP_...` con rollback per gli stack standard quando l'avvio (`docker compose up -d`) fallisce; un pull o una build fallita saltano solo lo stack. Per gli stack critici lo snapshot viene mantenuto per un eventuale rollback manuale. Con `auto`, le LXC aggiornate senza snapshot non hanno rollback automatico in caso di errore.
 * **Spazio disco**: Le LXC con spazio critico non vengono aggiornate, perché il pull fallirebbe comunque. Il controllo viene ripetuto dopo l'aggiornamento, quindi la notifica riflette lo stato finale.
 * **Pruning**: Esecuzione automatica di `docker image prune -af` al termine di ogni LXC aggiornato con successo per recuperare spazio disco.
 * **Requisiti**: `bash`, `pct`, `pvesm`, `python3` (presenti di default su Proxmox VE) e `whiptail` per la GUI.
@@ -183,7 +191,7 @@ Sviluppato con il supporto di **Gemini AI**. Licenza MIT.
 
 # 🇬🇧 Proxmox LXC Docker Updater (English)
 
-## 🚀 Proxmox LXC Docker Updater (v2.4.2)
+## 🚀 Proxmox LXC Docker Updater (v2.5.0)
 
 [![Bash Script](https://img.shields.io/badge/language-Bash-4EAA25.svg)](https://www.gnu.org/software/bash/)
 [![Proxmox](https://img.shields.io/badge/Platform-Proxmox-E57020.svg)](https://www.proxmox.com)
@@ -192,6 +200,13 @@ Sviluppato con il supporto di **Gemini AI**. Licenza MIT.
 Advanced script for automated Docker container updates inside Proxmox LXCs. It supports **persistent background execution** (safe against SSH/Tailscale drops) and **critical stack prioritization** (e.g., WireGuard, Tailscale, Termix, Nginx Proxy Manager), which are updated last. It includes **disk space monitoring** (LXCs and Proxmox host), **Home Assistant notifications that always name the server and the LXC** the **`auto` mode**, which updates LXCs that don't support snapshots without one instead of skipping them, and since 2.4.0 **short push notifications with the full report in HA persistent notifications**, so no lines are lost to length limits.
 
 ---
+
+## 🌟 Version 2.5.0 Highlights
+
+- **Locally built stacks (`build:`)**: The pull uses `--ignore-buildable`, so it no longer tries to download images that only exist locally (no more `pull access denied` errors). These stacks are rebuilt with `docker compose build --pull`, which fetches the updated base image from `FROM`. The container is recreated only if the image actually changed.
+- **Failed build**: Only the affected stack is skipped, with no rollback; the reason appears in the log and in the notification.
+- **Compatibility**: With Docker Compose versions that don't support `--ignore-buildable`, the pull is automatically retried without the option.
+- **New setting**: `BUILD_LOCAL_IMAGES` (default `true`) to enable or disable rebuilding.
 
 ## 🌟 Version 2.4.0 Highlights
 
@@ -280,6 +295,7 @@ Settings live in the `USER CONFIG` section at the top of the script:
 | `SCAN_ROOTS` | `/root /opt/stacks` | Folders scanned for compose stacks. |
 | `DOCKGE_PATHS` | `/root/dockge_install/dockge /opt/dockge` | Dockge paths, updated first. |
 | `CRITICAL_STACKS` | `tailscale termix wireguard nginx proxy npmplus` | Stack names (partial match) to update last. |
+| `BUILD_LOCAL_IMAGES` | `true` | Rebuilds stacks with `build:` using `--pull`. |
 | `KEEP_LAST_SNAPSHOT` | `true` | Keeps the latest automatic snapshot. |
 | `DISK_WARN_PCT` | `85` | LXC disk usage warning threshold (%). |
 | `DISK_CRIT_PCT` | `95` | LXC critical threshold (%): update skipped. |
@@ -345,7 +361,7 @@ Settings live in the `USER CONFIG` section at the top of the script:
 ## 📋 Technical Notes & Safety
 
 * **VPN/SSH Drop Protection**: Background mode detaches the process (`setsid`), making it ideal for updating critical networking containers (WireGuard/Tailscale) without risking termination midway.
-* **Snapshots & Rollbacks**: Automatic `AUTO_UPDATE_SNAP_...` snapshots with rollback for standard stacks when startup (`docker compose up -d`) fails; a failed pull only skips the stack. For critical stacks the snapshot is kept for a possible manual rollback. With `auto`, LXCs updated without a snapshot have no automatic rollback on errors.
+* **Snapshots & Rollbacks**: Automatic `AUTO_UPDATE_SNAP_...` snapshots with rollback for standard stacks when startup (`docker compose up -d`) fails; a failed pull or build only skips the stack. For critical stacks the snapshot is kept for a possible manual rollback. With `auto`, LXCs updated without a snapshot have no automatic rollback on errors.
 * **Disk space**: LXCs with critical disk space are not updated, since the pull would fail anyway. The check runs again after the update, so the notification reflects the final state.
 * **Pruning**: Automatically runs `docker image prune -af` inside successfully updated LXCs to reclaim disk space.
 * **Requirements**: `bash`, `pct`, `pvesm`, `python3` (all included in Proxmox VE) and `whiptail` for the GUI.
