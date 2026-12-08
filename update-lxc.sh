@@ -2,7 +2,7 @@
 
 # ======================================================================
 # SCRIPT: update-lxc.sh
-# VERSIONE: 2.5.0 (stack critici per ultimi + controllo spazio disco +
+# VERSIONE: 2.5.1 (stack critici per ultimi + controllo spazio disco +
 #                  notifiche HA con server e nome/ID LXC +
 #                  modalità auto: senza snapshot se non supportato +
 #                  notifica push breve + report completo persistente in HA +
@@ -51,7 +51,7 @@ HA_CLICK_URL=""                      # opzionale: pagina HA aperta toccando la n
 # -------------------
 
 # --- CONFIGURAZIONE VARIABILI INTERNE ---
-SCRIPT_VERSION="2.5.0"
+SCRIPT_VERSION="2.5.1"
 SNAP_PREFIX="AUTO_UPDATE_SNAP"
 HOST_IP=$(hostname -I | awk '{print $1}')
 HOST_NAME=$(hostname -s)
@@ -631,8 +631,16 @@ aggiorna_lxc() {
             for OS in $OLD_SNAPS; do pct delsnapshot $ID $OS &>/dev/null; done
         fi
 
-        # Pulizia immagini Docker orfane
-        esegui_remoto "$ID" "docker image prune -af" >/dev/null
+        # Pulizia Docker: immagini non usate, reti non usate, cache di build orfana.
+        # Volumi e container fermi NON vengono toccati (possono contenere dati).
+        # builder prune senza -a: mantiene la cache usata per i rebuild degli stack con build:
+        local USED_BEFORE USED_AFTER
+        USED_BEFORE=$(esegui_remoto "$ID" "df -Pk / | awk 'NR==2 {print \$3}'")
+        esegui_remoto "$ID" "docker image prune -af; docker network prune -f; docker builder prune -f" >/dev/null
+        USED_AFTER=$(esegui_remoto "$ID" "df -Pk / | awk 'NR==2 {print \$3}'")
+        if [[ "$USED_BEFORE" =~ ^[0-9]+$ && "$USED_AFTER" =~ ^[0-9]+$ ]] && [ "$USED_BEFORE" -gt "$USED_AFTER" ]; then
+            log_status "${C_GREEN}      Pulizia Docker: liberati $(fmt_mb $(( (USED_BEFORE - USED_AFTER) / 1024 )))${C_DEFAULT}"
+        fi
     fi
 
     return 0
