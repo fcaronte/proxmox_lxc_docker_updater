@@ -2,7 +2,8 @@
 
 # ======================================================================
 # SCRIPT: update-lxc.sh
-# VERSIONE: 2.1.0 (LXC con stack critici sempre per ultimi + wireguard)
+# VERSIONE: 2.2.0 (stack critici per ultimi + controllo spazio disco +
+#                  notifiche HA con server e nome/ID LXC)
 # ======================================================================
 
 # Rileva le dimensioni del terminale
@@ -32,12 +33,19 @@ LOG_FILE="/root/script.tmp"
 SCRIPT_FISICO="/tmp/script.sh"
 CRITICAL_STACKS="tailscale termix wireguard nginx proxy npmplus"   # nomi (anche parziali) degli stack da aggiornare per ultimi
 CRITICAL_WAIT_TRIES=9                # tentativi di verifica ripartenza (10s ciascuno)
+
+# Spazio disco
+DISK_WARN_PCT=85                     # LXC: sopra questa % -> avviso
+DISK_CRIT_PCT=95                     # LXC: sopra questa % -> critico, aggiornamento saltato
+DISK_MIN_FREE_MB=1024                # LXC: sotto questi MB liberi -> critico (serve spazio per i pull)
+HOST_STORAGE_WARN_PCT=85             # Host: storage Proxmox (pvesm) e metadata thin pool sopra questa % -> avviso
 # -------------------
 
 # --- CONFIGURAZIONE VARIABILI INTERNE ---
-SCRIPT_VERSION="2.1.0"
+SCRIPT_VERSION="2.2.0"
 SNAP_PREFIX="AUTO_UPDATE_SNAP"
 HOST_IP=$(hostname -I | awk '{print $1}')
+HOST_NAME=$(hostname -s)
 
 # Se SCRIPT_FISICO non esiste, usa il percorso di questo script
 if [ ! -f "$SCRIPT_FISICO" ]; then
@@ -51,10 +59,16 @@ C_YELLOW='\033[1;33m'
 C_CYAN='\033[0;36m'
 
 declare -a UPDATE_LOGS
+declare -a HOST_ALERTS          # avvisi storage dell'host
+declare -a LXC_PROCESSED        # ID delle LXC effettivamente controllate
+declare -a LXC_SKIPPED          # etichette delle LXC spente
+declare -A LXC_LABEL            # ID -> "LXC 101 (nome)"
+declare -A DISK_ALERT           # ID -> avviso spazio (stato finale)
 DRY_RUN=false
 CLEAN_MODE=false
 SKIP_SNAPSHOT=false
 HA_MODE=false
+DISK_ONLY=false
 ARGS=()
 
 # --- FUNZIONE HELP ---
@@ -67,6 +81,10 @@ show_help() {
     echo "  --no-snap      Salta la creazione degli snapshot"
     echo "  clean          Esegui pulizia snapshot"
     echo "  ha             Notifiche Home Assistant"
+    echo "  disk           Solo controllo spazio disco (nessun aggiornamento)."
+    echo "                 Con 'ha' notifica solo se ci sono problemi: adatto a cron."
+    echo ""
+    echo "Esempio cron (ogni 6 ore): 0 */6 * * * $0 all disk ha"
     echo ""
     echo "Info: Avvia senza argomenti per l'interfaccia grafica."
     exit 0
@@ -82,7 +100,7 @@ if [ $# -eq 0 ]; then
     LXC_RAW=$(pct list | awk 'NR>1 {print $1 " [" $3 "] off"}')
     LXC_MENU="BACKGROUND [Esegui_in_background] off ALL [Tutti] off $LXC_RAW"
 
-    CHOICES=$(whiptail --title "Proxmox LXC Updater v$SCRIPT_VERSION" \
+    CHOICES=$(whiptail --title "Proxmox LXC Updater v$SCRIPT_VERSION - $HOST_NAME" \
         --checklist "Seleziona i container (Spazio per selezionare):" \
         $IFACE_HEIGHT $IFACE_WIDTH $LIST_HEIGHT \
         $LXC_MENU 3>&1 1>&2 2>&3)
@@ -109,11 +127,12 @@ if [ $# -eq 0 ]; then
 
     OPTIONS=$(whiptail --title "Opzioni di Aggiornamento" \
         --checklist "Seleziona le flag desiderate:" \
-        $IFACE_HEIGHT $IFACE_WIDTH 5 \
+        $IFACE_HEIGHT $IFACE_WIDTH 6 \
         "clean" "Esegui pulizia snapshot [-c]" OFF \
         "nosnap" "Salta snapshot [-s]" OFF \
         "dryrun" "Simulazione (Dry Run) [-n]" OFF \
-        "ha" "Modalità Home Assistant [-ha]" OFF 3>&1 1>&2 2>&3)
+        "ha" "Modalità Home Assistant [-ha]" OFF \
+        "disk" "Solo controllo spazio disco" OFF 3>&1 1>&2 2>&3)
 
     if [ $? -ne 0 ]; then
         echo -e "\n${C_YELLOW}Operazione annullata.${C_DEFAULT}"
@@ -124,7 +143,8 @@ if [ $# -eq 0 ]; then
     [[ "$OPTIONS" == *"clean"* ]] && FINAL_OPTS="$FINAL_OPTS clean"
     [[ "$OPTIONS" == *"nosnap"* ]] && FINAL_OPTS="$FINAL_OPTS --no-snap"
     [[ "$OPTIONS" == *"dryrun"* ]] && FINAL_OPTS="$FINAL_OPTS --dry-run"
-    [[ "$OPTIONS" == *"ha"* ]] && FINAL_OPTS="$FINAL_OPTS ha"
+    [[ "$OPTIONS" == *"\"ha\""* || " $OPTIONS " == *" ha "* ]] && FINAL_OPTS="$FINAL_OPTS ha"
+    [[ "$OPTIONS" == *"disk"* ]] && FINAL_OPTS="$FINAL_OPTS disk"
 
     # Costruisce gli argomenti ID: una SOLA esecuzione con tutti i container,
     # così l'ordinamento (critici per ultimi) vale su tutta la lista
@@ -170,6 +190,7 @@ while [[ $# -gt 0 ]]; do
         --no-snap)          SKIP_SNAPSHOT=true; shift ;;
         clean|--clean)      CLEAN_MODE=true; shift ;;
         ha|--ha)            HA_MODE=true; shift ;;
+        disk|--disk)        DISK_ONLY=true; shift ;;
         -h|--help)          show_help ;;
         *)                  ARGS+=("$1"); shift ;;
     esac
@@ -187,9 +208,10 @@ log_status() { echo -e "$1" >&2; }
 if [ ${#ARGS[@]} -eq 0 ]; then show_help; fi
 
 # --- MESSAGGI DI INTESTAZIONE ---
-log_msg "${C_CYAN}Aggiornamento LXC Docker (v$SCRIPT_VERSION) - Host: $HOST_IP${C_DEFAULT}"
+log_msg "${C_CYAN}Aggiornamento LXC Docker (v$SCRIPT_VERSION) - Host: $HOST_NAME ($HOST_IP)${C_DEFAULT}"
 [ "$DRY_RUN" = true ] && log_msg "${C_YELLOW}*** MODALITÀ DRY-RUN ATTIVA ***${C_DEFAULT}"
 [ "$SKIP_SNAPSHOT" = true ] && log_msg "${C_YELLOW}*** SNAPSHOT DISABILITATI ***${C_DEFAULT}"
+[ "$DISK_ONLY" = true ] && log_msg "${C_YELLOW}*** SOLO CONTROLLO SPAZIO DISCO ***${C_DEFAULT}"
 
 # ======================================================================
 # FUNZIONI CORE
@@ -199,6 +221,85 @@ esegui_remoto() {
     local ID=$1
     local CMD=$2
     pct exec "$ID" -- bash -c "export LC_ALL=C.UTF-8 && $CMD" 2>/dev/null
+}
+
+# Converte MB in testo leggibile (MB/GB)
+fmt_mb() {
+    awk -v m="$1" 'BEGIN { if (m >= 1024) printf "%.1f GB", m/1024; else printf "%d MB", m }'
+}
+
+# Salva l'etichetta "LXC 101 (nome)" usata in log e notifiche
+imposta_label() {
+    local ID=$1 NOME
+    NOME=$(pct config "$ID" 2>/dev/null | awk '/^hostname:/ {print $2}')
+    LXC_LABEL[$ID]="LXC $ID (${NOME:-senza-nome})"
+}
+
+# Controlla lo spazio dentro l'LXC (/ e /var/lib/docker se separato).
+# Aggiorna DISK_ALERT[ID]. Ritorna 0=ok, 1=avviso, 2=critico
+controlla_spazio_lxc() {
+    local ID=$1
+    local LABEL="${LXC_LABEL[$ID]:-LXC $ID}"
+    local OUT MNT PCT FREE L LEVEL="ok" MSG=""
+
+    unset 'DISK_ALERT[$ID]'
+
+    OUT=$(esegui_remoto "$ID" "df -P / /var/lib/docker 2>/dev/null | awk 'NR>1 {gsub(\"%\",\"\",\$5); print \$6, \$5, int(\$4/1024)}' | sort -u")
+    [ -z "$OUT" ] && return 0
+
+    while read -r MNT PCT FREE; do
+        [[ "$PCT" =~ ^[0-9]+$ && "$FREE" =~ ^[0-9]+$ ]] || continue
+        if [ "$PCT" -ge "$DISK_CRIT_PCT" ] || [ "$FREE" -lt "$DISK_MIN_FREE_MB" ]; then
+            L="crit"
+        elif [ "$PCT" -ge "$DISK_WARN_PCT" ]; then
+            L="warn"
+        else
+            continue
+        fi
+        [ "$L" = "crit" ] && LEVEL="crit"
+        [ "$L" = "warn" ] && [ "$LEVEL" = "ok" ] && LEVEL="warn"
+        MSG+="${MSG:+, }$MNT al ${PCT}% ($(fmt_mb "$FREE") liberi)"
+    done <<< "$OUT"
+
+    case "$LEVEL" in
+        crit)
+            DISK_ALERT[$ID]="🔴 Spazio CRITICO $LABEL: $MSG"
+            log_status "${C_RED}      💾 Spazio critico: $MSG${C_DEFAULT}"
+            return 2 ;;
+        warn)
+            DISK_ALERT[$ID]="🟠 Spazio in esaurimento $LABEL: $MSG"
+            log_status "${C_YELLOW}      💾 Spazio in esaurimento: $MSG${C_DEFAULT}"
+            return 1 ;;
+    esac
+    return 0
+}
+
+# Controlla gli storage dell'host Proxmox e i metadata dei thin pool LVM
+controlla_storage_host() {
+    local NAME TYPE STATUS TOTAL USED AVAIL PCT VG LV DATA META
+
+    while read -r NAME TYPE STATUS TOTAL USED AVAIL PCT; do
+        [ "$STATUS" != "active" ] && continue
+        PCT=${PCT%\%}; PCT=${PCT%%.*}
+        [[ "$PCT" =~ ^[0-9]+$ && "$AVAIL" =~ ^[0-9]+$ ]] || continue
+        if [ "$PCT" -ge "$HOST_STORAGE_WARN_PCT" ]; then
+            HOST_ALERTS+=("🔴 Storage host '$NAME' ($TYPE) al ${PCT}% ($(fmt_mb $((AVAIL / 1024))) liberi)")
+        fi
+    done < <(LC_ALL=C timeout 30 pvesm status 2>/dev/null | tail -n +2)
+
+    # Metadata pieni su un thin pool = LXC/VM bloccate, anche se i dati hanno spazio
+    if command -v lvs &>/dev/null; then
+        while read -r VG LV DATA META; do
+            META=${META%%.*}
+            [[ "$META" =~ ^[0-9]+$ ]] || continue
+            if [ "$META" -ge "$HOST_STORAGE_WARN_PCT" ]; then
+                HOST_ALERTS+=("🔴 Thin pool $VG/$LV: metadata al ${META}%")
+            fi
+        done < <(LC_ALL=C lvs --noheadings -o vg_name,lv_name,data_percent,metadata_percent -S 'segtype=thin-pool' 2>/dev/null)
+    fi
+
+    local A
+    for A in "${HOST_ALERTS[@]}"; do log_status "${C_RED}$A${C_DEFAULT}"; done
 }
 
 # Ritorna 0 se lo stack è tra quelli critici (Tailscale/Termix)
@@ -263,6 +364,7 @@ esegui_rollback() {
 
 aggiorna_stack() {
     local ID=$1; local PATH_STACK=$2; local NOME_STACK=$3
+    local LABEL="${LXC_LABEL[$ID]:-LXC $ID}"
     local CHECK=$(esegui_remoto "$ID" "[ -d \"$PATH_STACK\" ] && echo 'ok'")
     [ "$CHECK" != "ok" ] && return 0
     log_status "      Check $NOME_STACK..."
@@ -271,15 +373,26 @@ aggiorna_stack() {
     # PRE calcolato con lo stesso metodo di POST (immagini configurate nel compose), così il confronto vede solo ciò che cambia con il pull
     local PRE_IDS=$(esegui_remoto "$ID" "cd \"$PATH_STACK\" && docker compose config --images 2>/dev/null | xargs -r docker inspect --format='{{.Id}}' 2>/dev/null | sed 's/sha256://g' | sort -u | xargs")
 
-    if ! esegui_remoto "$ID" "cd \"$PATH_STACK\" && docker compose pull -q"; then
-        log_status "${C_RED}      ✖ Errore Pull su $NOME_STACK${C_DEFAULT}"; return 1
+    # Pull con output catturato, per riconoscere l'errore "disco pieno"
+    local PULL_OUT PULL_RC
+    PULL_OUT=$(esegui_remoto "$ID" "cd \"$PATH_STACK\" && docker compose pull -q 2>&1")
+    PULL_RC=$?
+    if [ $PULL_RC -ne 0 ]; then
+        if echo "$PULL_OUT" | grep -qi "no space left on device"; then
+            log_status "${C_RED}      ✖ Pull fallito su $NOME_STACK: spazio disco esaurito${C_DEFAULT}"
+            UPDATE_LOGS+=("❌ $LABEL - $NOME_STACK: pull fallito, spazio disco esaurito")
+        else
+            log_status "${C_RED}      ✖ Errore Pull su $NOME_STACK${C_DEFAULT}"
+            UPDATE_LOGS+=("❌ $LABEL - $NOME_STACK: errore durante il pull")
+        fi
+        return 1
     fi
 
     local POST_IDS=$(esegui_remoto "$ID" "cd \"$PATH_STACK\" && docker compose config --images 2>/dev/null | xargs -r docker inspect --format='{{.Id}}' 2>/dev/null | sed 's/sha256://g' | sort -u | xargs")
 
     if [ -n "$POST_IDS" ] && [ "$PRE_IDS" != "$POST_IDS" ]; then
         log_status "${C_GREEN}      ✔ Aggiornamento trovato per $NOME_STACK!${C_DEFAULT}"
-        if [ "$DRY_RUN" = true ]; then UPDATE_LOGS+=("✅ LXC $ID - $NOME_STACK: Disponibile (Dry Run)"); return 0; fi
+        if [ "$DRY_RUN" = true ]; then UPDATE_LOGS+=("✅ $LABEL - $NOME_STACK: Disponibile (Dry Run)"); return 0; fi
 
         local UP_OUT UP_RC IDS_BEFORE IDS_AFTER
         # ID dei container prima di up -d: se cambiano, il container è stato davvero ricreato
@@ -348,34 +461,36 @@ EOF
                 UPDATED_NAMES="container ricreati"
             fi
             if [ -n "$UPDATED_NAMES" ]; then
-                UPDATE_LOGS+=("✅ LXC $ID - $NOME_STACK: $UPDATED_NAMES")
+                UPDATE_LOGS+=("✅ $LABEL - $NOME_STACK: $UPDATED_NAMES")
             else
                 # up -d non ha ricreato nulla: falso positivo del confronto immagini
-                UPDATE_LOGS+=("🟡 LXC $ID - $NOME_STACK: Nessuna modifica (nessun container ricreato).")
+                UPDATE_LOGS+=("🟡 $LABEL - $NOME_STACK: Nessuna modifica (nessun container ricreato).")
             fi
             return 0
         else
+            if echo "$UP_OUT" | grep -qi "no space left on device"; then
+                UPDATE_LOGS+=("❌ $LABEL - $NOME_STACK: avvio fallito, spazio disco esaurito")
+            fi
             return 1
         fi
     else
-        UPDATE_LOGS+=("🟡 LXC $ID - $NOME_STACK: Nessuna modifica.")
+        UPDATE_LOGS+=("🟡 $LABEL - $NOME_STACK: Nessuna modifica.")
         return 0
     fi
 }
 
-processa_lxc() {
+# Aggiornamento vero e proprio di un LXC (snapshot, stack, pulizia)
+aggiorna_lxc() {
     local ID=$1
-    if ! pct status $ID &>/dev/null; then return 1; fi
-    local NOME=$(pct config $ID | grep 'hostname' | awk '{print $2}' || echo "LXC $ID")
-    log_msg "--------------------------------------------------------"
-    log_msg "${C_CYAN}#### PROCESSO LXC $ID ($NOME) ####${C_DEFAULT}"
-
-    [ "$(pct status $ID)" != "status: running" ] && { log_status "LXC non in esecuzione."; return 0; }
+    local LABEL="${LXC_LABEL[$ID]}"
 
     local SNAP_NAME=""
     if [ "$SKIP_SNAPSHOT" = false ]; then
         SNAP_NAME=$(crea_snapshot $ID)
-        [ $? -ne 0 ] && return 1
+        if [ $? -ne 0 ]; then
+            UPDATE_LOGS+=("❌ $LABEL: creazione snapshot fallita (storage host pieno?), aggiornamento saltato")
+            return 1
+        fi
     fi
 
     local FAILED=false
@@ -408,7 +523,7 @@ processa_lxc() {
             for P in $CRIT; do
                 if ! aggiorna_stack "$ID" "$P" "$(basename "$P")"; then
                     CRIT_FAILED=true
-                    UPDATE_LOGS+=("⚠️ LXC $ID - $(basename "$P"): non ripartito, controlla manualmente")
+                    UPDATE_LOGS+=("⚠️ $LABEL - $(basename "$P"): non ripartito, controlla manualmente")
                 fi
             done
         fi
@@ -416,8 +531,12 @@ processa_lxc() {
 
     # Gestione esito
     if [ "$FAILED" = true ]; then
-        [ -n "$SNAP_NAME" ] && esegui_rollback "$ID" "$SNAP_NAME"
-        UPDATE_LOGS+=("❌ LXC $ID - Errore durante l'aggiornamento")
+        if [ -n "$SNAP_NAME" ]; then
+            esegui_rollback "$ID" "$SNAP_NAME"
+            UPDATE_LOGS+=("❌ $LABEL: errore durante l'aggiornamento, rollback eseguito")
+        else
+            UPDATE_LOGS+=("❌ $LABEL: errore durante l'aggiornamento (nessuno snapshot, nessun rollback)")
+        fi
         return 1
     fi
 
@@ -445,9 +564,98 @@ processa_lxc() {
     return 0
 }
 
+processa_lxc() {
+    local ID=$1
+    if ! pct status $ID &>/dev/null; then return 1; fi
+    imposta_label "$ID"
+    local LABEL="${LXC_LABEL[$ID]}"
+    log_msg "--------------------------------------------------------"
+    log_msg "${C_CYAN}#### PROCESSO $LABEL ####${C_DEFAULT}"
+
+    if [ "$(pct status $ID)" != "status: running" ]; then
+        log_status "LXC non in esecuzione."
+        LXC_SKIPPED+=("$LABEL")
+        return 0
+    fi
+
+    LXC_PROCESSED+=("$ID")
+
+    # Controllo spazio PRIMA: se critico il pull fallirebbe comunque -> salto
+    controlla_spazio_lxc "$ID"
+    if [ $? -eq 2 ]; then
+        log_status "${C_RED}      Spazio insufficiente: aggiornamento saltato.${C_DEFAULT}"
+        UPDATE_LOGS+=("❌ $LABEL: aggiornamento saltato per spazio disco insufficiente")
+        return 1
+    fi
+
+    aggiorna_lxc "$ID"
+    local RC=$?
+
+    # Controllo spazio DOPO (dopo il prune): l'avviso in notifica riflette lo stato finale
+    controlla_spazio_lxc "$ID"
+
+    return $RC
+}
+
+# Ritorna 0 se esiste in UPDATE_LOGS una voce che inizia con il prefisso dato
+ha_voce() {
+    local PREFIX="$1" E
+    for E in "${UPDATE_LOGS[@]}"; do
+        [[ "$E" == "$PREFIX"* ]] && return 0
+    done
+    return 1
+}
+
+# Invia la notifica a Home Assistant
+invia_ha() {
+    local TITLE="$1" BODY="$2" PAYLOAD
+    PAYLOAD=$(python3 -c 'import json,sys; print(json.dumps({"title": sys.argv[1], "message": sys.argv[2]}))' "$TITLE" "$BODY")
+    curl -k -s -X POST -H "Authorization: $HA_TOKEN" -H "Content-Type: application/json" \
+         -d "$PAYLOAD" "$HA_URL" > /dev/null
+}
+
+# Elenco avvisi spazio (LXC + host), una riga per avviso
+testo_avvisi_spazio() {
+    local ID A
+    for ID in $(printf '%s\n' "${!DISK_ALERT[@]}" | sort -n); do
+        echo "${DISK_ALERT[$ID]}"
+    done
+    for A in "${HOST_ALERTS[@]}"; do echo "$A"; done
+}
+
 # --- ESECUZIONE ---
 LXC_IDS=$(trova_lxc_ids "${ARGS[@]}")
 [ -z "$LXC_IDS" ] && { echo "Nessun LXC trovato."; exit 1; }
+
+# Storage dell'host: controllato sempre, prima di tutto
+controlla_storage_host
+
+# ======================================================================
+# MODALITÀ SOLO CONTROLLO SPAZIO
+# ======================================================================
+if [ "$DISK_ONLY" = true ]; then
+    for ID in $LXC_IDS; do
+        imposta_label "$ID"
+        [ "$(pct status $ID 2>/dev/null)" = "status: running" ] || continue
+        log_status "Controllo spazio ${LXC_LABEL[$ID]}..."
+        controlla_spazio_lxc "$ID"
+    done
+
+    AVVISI=$(testo_avvisi_spazio)
+    if [ -z "$AVVISI" ]; then
+        echo "DONE: spazio disco OK su $HOST_NAME."
+        exit 0
+    fi
+
+    if [ "$HA_MODE" = true ]; then
+        invia_ha "💾 Spazio disco - $HOST_NAME" "🖥️ Server: $HOST_NAME ($HOST_IP)"$'\n'"$AVVISI"
+        echo "DONE: avvisi spazio inviati per $HOST_NAME."
+    else
+        echo -e "\n--- AVVISI SPAZIO DISCO ($HOST_NAME) ---"
+        echo -e "${C_RED}${AVVISI}${C_DEFAULT}"
+    fi
+    exit 0
+fi
 
 # Ordina: prima gli LXC senza stack critici, per ultimi quelli con Tailscale/Termix/WireGuard
 LXC_NORMAL=""
@@ -464,27 +672,53 @@ done
 # --- REPORT FINALE E NOTIFICA ---
 REPORT_TEXT=""
 UPDATED_COUNT=0
+ERROR_COUNT=0
 for ENTRY in "${UPDATE_LOGS[@]}"; do
     if [[ "$ENTRY" == "✅"* ]]; then
-        REPORT_TEXT+="${ENTRY}\n"
+        REPORT_TEXT+="${ENTRY}"$'\n'
         ((UPDATED_COUNT++))
     elif [[ "$ENTRY" == "⚠️"* || "$ENTRY" == "❌"* ]]; then
-        REPORT_TEXT+="${ENTRY}\n"
+        REPORT_TEXT+="${ENTRY}"$'\n'
+        ((ERROR_COUNT++))
     fi
 done
 
+# LXC controllate senza aggiornamenti e senza errori
+NO_UPDATE_LIST=""
+for ID in "${LXC_PROCESSED[@]}"; do
+    LBL="${LXC_LABEL[$ID]}"
+    ha_voce "✅ $LBL" && continue
+    ha_voce "❌ $LBL" && continue
+    ha_voce "⚠️ $LBL" && continue
+    NO_UPDATE_LIST+="${NO_UPDATE_LIST:+, }${LBL#LXC }"
+done
+[ -n "$NO_UPDATE_LIST" ] && REPORT_TEXT+="🟡 Nessun aggiornamento: $NO_UPDATE_LIST"$'\n'
+
+if [ ${#LXC_SKIPPED[@]} -gt 0 ]; then
+    SKIPPED_TXT=""
+    for L in "${LXC_SKIPPED[@]}"; do SKIPPED_TXT+="${SKIPPED_TXT:+, }${L#LXC }"; done
+    REPORT_TEXT+="⏸️ Spente (non controllate): $SKIPPED_TXT"$'\n'
+fi
+
+AVVISI=$(testo_avvisi_spazio)
+[ -n "$AVVISI" ] && REPORT_TEXT+="💾 Spazio disco:"$'\n'"$AVVISI"$'\n'
+
 if [ "$HA_MODE" = true ]; then
-    MSG_BODY=$(echo -e "${REPORT_TEXT:-Nessun aggiornamento rilevato.}")
-    JSON_PAYLOAD=$(echo "$MSG_BODY" | sed ':a;N;$!ba;s/\n/\\n/g' | sed 's/"/\\"/g')
-    curl -k -s -X POST -H "Authorization: $HA_TOKEN" -H "Content-Type: application/json" \
-         -d "{\"title\": \"LXC Update Report\", \"message\": \"$JSON_PAYLOAD\"}" \
-         "$HA_URL" > /dev/null
-    echo "DONE: Processo completato. $UPDATED_COUNT stack aggiornati."
+    TITLE="LXC Update - $HOST_NAME"
+    if [ "$ERROR_COUNT" -gt 0 ] || [ -n "$AVVISI" ]; then
+        TITLE="⚠️ $TITLE"
+    fi
+    BODY="🖥️ Server: $HOST_NAME ($HOST_IP)"$'\n'"${REPORT_TEXT:-Nessun LXC controllato.}"
+    invia_ha "$TITLE" "$BODY"
+    echo "DONE: Processo completato su $HOST_NAME. $UPDATED_COUNT stack aggiornati."
 else
-    echo -e "\n--- REPORT FINALE ---"
+    echo -e "\n--- REPORT FINALE ($HOST_NAME - $HOST_IP) ---"
     for E in "${UPDATE_LOGS[@]}"; do
         if [[ "$E" == "✅"* ]]; then echo -e "${C_GREEN}$E${C_DEFAULT}"
         elif [[ "$E" == "🟡"* ]]; then echo -e "${C_YELLOW}$E${C_DEFAULT}"
         else echo -e "${C_RED}$E${C_DEFAULT}"; fi
     done
+    [ -n "$NO_UPDATE_LIST" ] && echo -e "${C_YELLOW}🟡 Nessun aggiornamento: $NO_UPDATE_LIST${C_DEFAULT}"
+    [ ${#LXC_SKIPPED[@]} -gt 0 ] && echo -e "⏸️ Spente (non controllate): $SKIPPED_TXT"
+    [ -n "$AVVISI" ] && echo -e "${C_RED}💾 Spazio disco:\n${AVVISI}${C_DEFAULT}"
 fi
